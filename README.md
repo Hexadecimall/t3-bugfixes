@@ -1,10 +1,50 @@
-# t3-antigravity-bugfixes
+# t3-bugfixes
 
-Unofficial community workaround for the T3 Code Antigravity Usage → Limits bug ([`pingdotgg/t3code#41973`](https://github.com/pingdotgg/t3code/issues/41973)).
+Unofficial community workarounds for T3 Code provider model discovery and Antigravity usage limits.
 
 > **Disclaimer:** This is an unofficial community repository and is not affiliated with or endorsed by T3 Tools, Inc.
 
-## What is the bug?
+## Keep model lists current for all providers
+
+Routine T3 health checks and the model manifest do not always rediscover the models available to an account. For example, Antigravity can keep an older list until a fresh session or an explicit model refresh.
+
+`models-fix.mjs` asks the running T3 server to invalidate its model caches and rediscover models through each enabled, installed provider's own driver. It handles each instance separately so a failed refresh does not block the rest. There is no fixed provider or model allowlist: Codex, Claude, Antigravity, other built-in drivers, and registry instances use the same T3 refresh operation.
+
+Requires **Node.js 22+**, the **T3 CLI** (`t3`), and a running T3 server using orchestration protocol 2 with `server.refreshProviders` model refresh support. No additional npm packages are needed.
+
+```bash
+curl -fsSL -o models-fix.mjs https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/models-fix.mjs
+node models-fix.mjs --check
+node models-fix.mjs
+```
+
+To keep refreshing while the command is running:
+
+```bash
+node models-fix.mjs --watch
+```
+
+Watch mode refreshes immediately and then every 30 minutes, without overlapping passes. Stop with Ctrl+C. It reconnects on each pass and retries on the next interval if T3 was stopped or a provider failed. It does not install a startup service; keep it running for periodic updates.
+
+| Option | Description |
+| --- | --- |
+| `--check` | Read-only check of local runtime and configured instances; no login sessions or model probes |
+| `--watch` | Refresh immediately and repeat until stopped |
+| `--interval <seconds>` | Watch interval after each completed pass; 300–86400, default 1800 |
+| `--instance <id>` | Target a single provider instance |
+| `--home-dir <dir>` | T3 data root, default `$T3CODE_HOME` or `~/.t3` |
+| `--dev` | Use the dev channel instead of `userdata` |
+| `--t3 <path>` | Path to the T3 CLI |
+
+The runner keeps model selections and settings, uses loopback connections, and never reads provider credentials or edits model cache files. It obtains a temporary T3 session with only `orchestration:read`, keeps its token in memory, and revokes it after each pass; if revocation fails, the session expires after 10 minutes. T3 may start disposable provider sessions during discovery, just as its explicit Refresh models action does. Disabled, uninstalled, and signed-out instances are skipped. One-shot mode exits nonzero when a requested refresh fails.
+
+**Limits:** This is a refresh workaround, not a replacement provider driver. Models must be exposed by the installed T3 driver/runtime and available to the signed-in account. If a provider requires a newer runtime, update it in T3's provider settings. A provider that only supports a static list cannot gain live discovery from this script. A zero-model response is reported as zero; missing models are never invented. Remote environments need the runner on their own host. The check mode cannot prove whether the cached catalog is current.
+
+For Antigravity, an apparently authenticated cache can still fail live model discovery with “Sign in to Antigravity.” Resolve the file-token issue below and complete sign-in in T3 before retrying.
+
+Implementation references: [`server.refreshProviders`](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/ws.ts), [cache invalidation](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/ProviderRegistry.ts), and [Antigravity discovery](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/provider/Drivers/AntigravityDriver.ts). Related stale-list report: [#29073](https://github.com/pingdotgg/t3code/issues/29073).
+
+## Antigravity usage limits
 
 Even when Antigravity is signed in and working in chat, **Usage → Limits** in T3 Code stays stuck on:
 
@@ -22,19 +62,19 @@ Even when Antigravity is signed in and working in chat, **Usage → Limits** in 
 ### Apply the fix
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-antigravity-bugfixes/main/usage-fix.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/usage-fix.sh | bash
 ```
 
 ### Dry-run check (read-only)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-antigravity-bugfixes/main/usage-fix.sh | bash -s -- --check
+curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/usage-fix.sh | bash -s -- --check
 ```
 
 ### Undo / revert
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-antigravity-bugfixes/main/usage-fix.sh | bash -s -- --undo
+curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/usage-fix.sh | bash -s -- --undo
 ```
 
 ## After running the script
@@ -74,4 +114,5 @@ curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-antigravity-bugfixe
 
 ```bash
 ./tests/test_usage_fix.sh
+node --test tests/models-fix.test.mjs
 ```
