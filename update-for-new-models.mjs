@@ -17,6 +17,7 @@ installed provider. Uses T3's own provider drivers; keeps model selections.
 
   --check              Inspect configured instances without changing anything
   --watch              Refresh now, then every 30 minutes until stopped
+  --update-providers   Also update outdated runtimes using T3's supported updater
   --interval <seconds> Watch interval (300–86400; default 1800)
   --instance <id>      Refresh only this provider instance
   --home-dir <dir>     T3 data root (default: $T3CODE_HOME or ~/.t3)
@@ -38,6 +39,7 @@ export function parseArgs(args, env = process.env) {
     if (arg === '--help' || arg === '-h') options.help = true;
     else if (arg === '--check') options.check = true;
     else if (arg === '--watch') options.watch = true;
+    else if (arg === '--update-providers') options.updateProviders = true;
     else if (arg === '--dev') options.dev = true;
     else if (['--home-dir', '--instance', '--interval', '--t3'].includes(arg)) {
       const value = args[++i];
@@ -91,9 +93,11 @@ async function cli(options, args) {
 
 export async function withSession(options, action, { run = cli, warn = console.error } = {}) {
   let session;
+  const ttl = options.updateProviders ? '30m' : '10m';
   try {
     const output = await run(options, ['auth', 'session', 'issue', ...authArgs(options),
-      '--scope', 'orchestration:read', '--ttl', '10m', '--label', 't3-bugfixes model refresh', '--json']);
+      '--scope', 'orchestration:read', ...(options.updateProviders ? ['--scope', 'providers:manage'] : []),
+      '--ttl', ttl, '--label', 't3-bugfixes model refresh', '--json']);
     try { session = JSON.parse(output); }
     catch { throw new Error('T3 returned an unsupported authentication response. Update the T3 CLI.'); }
     if (typeof session.sessionId !== 'string' || typeof session.token !== 'string' || !session.token) {
@@ -103,7 +107,7 @@ export async function withSession(options, action, { run = cli, warn = console.e
   } finally {
     if (typeof session?.sessionId === 'string') {
       try { await run(options, ['auth', 'session', 'revoke', ...authArgs(options), session.sessionId]); }
-      catch { warn('Could not revoke the temporary T3 session; it expires after 10 minutes.'); }
+      catch { warn(`Could not revoke the temporary T3 session; it expires after ${options.updateProviders ? 30 : 10} minutes.`); }
     }
   }
 }
@@ -227,7 +231,9 @@ export async function refreshProviders(client, options, log = console.log) {
   if (options.instance && !providers.length) throw new Error('Provider instance not found.');
   let failed = 0;
   let refreshed = 0;
-  for (const provider of providers) {
+  const snapshots = new Map(providers.map((p) => [p.instanceId, p]));
+  for (const original of providers) {
+    const provider = snapshots.get(original.instanceId);
     if (options.signal?.aborted) throw new Error('Model refresh stopped.');
     const label = `${provider.displayName || provider.driver} (${provider.instanceId})`;
     if (!provider.enabled || !provider.installed || provider.auth?.status === 'unauthenticated') {
@@ -235,20 +241,52 @@ export async function refreshProviders(client, options, log = console.log) {
       continue;
     }
     try {
+      const updateRuntime = async (candidate) => {
+        const advisory = candidate.versionAdvisory;
+        if (advisory?.status !== 'behind_latest') return false;
+        log(`UPDATE AVAILABLE ${label}: ${advisory.currentVersion || candidate.version || 'unknown'} → ${advisory.latestVersion || 'latest'}. New models may require the newer runtime.`);
+        if (!options.updateProviders || !advisory.canUpdate) {
+          log(advisory.canUpdate
+            ? 'Re-run with --update-providers to update through T3, then rediscover models.'
+            : 'Update this runtime in Settings → Providers; T3 does not offer an automatic update.');
+          return false;
+        }
+        log(`UPDATING ${label} through T3. Existing conversations keep their selected model.`);
+        const result = await client.call('server.updateProvider', {
+          provider: candidate.driver, instanceId: candidate.instanceId,
+        }, 600_000);
+        const updated = result?.providers?.find((p) => p.instanceId === candidate.instanceId);
+        if (!updated || !['succeeded', 'unchanged'].includes(updated.updateState?.status)) {
+          throw new Error('T3 could not verify a successful runtime update. Check Settings → Providers.');
+        }
+        for (const snapshot of result.providers) snapshots.set(snapshot.instanceId, snapshot);
+        return true;
+      };
+      const updateAttempted = provider.versionAdvisory?.status === 'behind_latest';
+      await updateRuntime(provider);
       // Separate calls keep one broken provider from blocking every later provider.
-      const result = await client.call('server.refreshProviders', {
+      const rediscover = () => client.call('server.refreshProviders', {
         instanceId: provider.instanceId, fresh: true, refreshModels: true,
       });
-      const updated = result?.providers?.find((p) => p.instanceId === provider.instanceId);
+      let result = await rediscover();
+      let updated = result?.providers?.find((p) => p.instanceId === provider.instanceId);
+      // A fresh health probe can discover an update absent from the initial snapshot.
+      if (!updateAttempted && updated?.versionAdvisory?.status === 'behind_latest') {
+        if (await updateRuntime(updated)) {
+          result = await rediscover();
+          updated = result?.providers?.find((p) => p.instanceId === provider.instanceId);
+        }
+      }
       if (!updated || updated.status !== 'ready' || updated.auth?.status === 'unauthenticated') {
         throw new Error('Provider is not ready after refresh. Check Settings → Providers.');
       }
       if (!Array.isArray(updated.models)) throw new Error('Provider returned an unsupported model list.');
-      const before = new Set((provider.models || []).map((m) => m.slug));
+      const before = new Set((original.models || []).map((m) => m.slug));
       const after = new Set(updated.models.map((m) => m.slug));
       const added = [...after].filter((id) => !before.has(id));
       const removed = [...before].filter((id) => !after.has(id));
       log(`OK ${label}: ${after.size} models (+${added.length}, -${removed.length})`);
+      if (added.length) log(`Added models: ${added.join(', ')}`);
       refreshed++;
     } catch (error) {
       failed++;

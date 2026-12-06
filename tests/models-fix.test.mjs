@@ -104,6 +104,71 @@ test('an abort stops discovery before starting another provider', async () => {
     { signal: stop.signal }, () => {}), /stopped/);
 });
 
+const outdated = {
+  status: 'behind_latest', currentVersion: '1.0.0', latestVersion: '1.1.0', canUpdate: true,
+};
+
+test('outdated runtimes produce actionable warnings without silently installing updates', async () => {
+  const logs = [];
+  const client = { async call(tag) {
+    assert.notEqual(tag, 'server.updateProvider');
+    return { providers: [provider('one', { versionAdvisory: outdated })] };
+  } };
+  assert.deepEqual(await refreshProviders(client, {}, (line) => logs.push(line)), { refreshed: 1, failed: 0 });
+  assert.ok(logs.some((line) => line.includes('1.0.0 → 1.1.0')));
+  assert.ok(logs.some((line) => line.includes('--update-providers')));
+});
+
+test('opt-in runtime updates use T3 then rediscover newly supported models', async () => {
+  const calls = [];
+  const client = { async call(tag, payload) {
+    calls.push({ tag, payload });
+    if (tag === 'server.getConfig') return { providers: [provider('one', { versionAdvisory: outdated })] };
+    if (tag === 'server.updateProvider') return { providers: [provider('one', {
+      versionAdvisory: { status: 'current' }, updateState: { status: 'succeeded' },
+    })] };
+    return { providers: [provider('one', { models: [{ slug: 'existing-model' }, { slug: 'new-runtime-model' }] })] };
+  } };
+  assert.deepEqual(await refreshProviders(client, { updateProviders: true }, () => {}), { refreshed: 1, failed: 0 });
+  assert.deepEqual(calls.map((c) => c.tag), ['server.getConfig', 'server.updateProvider', 'server.refreshProviders']);
+  assert.deepEqual(calls[1].payload, { provider: 'one', instanceId: 'one' });
+});
+
+test('a newly detected update triggers another discovery after installation', async () => {
+  const calls = [];
+  let discovery = 0;
+  const client = { async call(tag) {
+    calls.push(tag);
+    if (tag === 'server.getConfig') return { providers: [provider('one')] };
+    if (tag === 'server.updateProvider') return { providers: [provider('one', { updateState: { status: 'unchanged' } })] };
+    return { providers: [provider('one', { versionAdvisory: discovery++ ? { status: 'current' } : outdated })] };
+  } };
+  await refreshProviders(client, { updateProviders: true }, () => {});
+  assert.deepEqual(calls, ['server.getConfig', 'server.refreshProviders', 'server.updateProvider', 'server.refreshProviders']);
+});
+
+test('failed updates cannot report success or block another provider', async () => {
+  const client = { async call(tag, payload) {
+    if (tag === 'server.getConfig') return { providers: [provider('broken', { versionAdvisory: outdated }), provider('healthy')] };
+    if (tag === 'server.updateProvider') return { providers: [provider('broken', { updateState: { status: 'failed' } })] };
+    assert.equal(payload.instanceId, 'healthy');
+    return { providers: [provider('healthy')] };
+  } };
+  assert.deepEqual(await refreshProviders(client, { updateProviders: true }, () => {}), { refreshed: 1, failed: 1 });
+});
+
+test('provider management scope and longer TTL are requested only for opt-in updates', async () => {
+  const calls = [];
+  await withSession({ updateProviders: true }, async () => {}, { run: async (_options, args) => {
+    calls.push(args);
+    return JSON.stringify({ sessionId: 'temporary-session', token: 'fixture-secret' });
+  } });
+  assert.ok(calls[0].includes('providers:manage'));
+  assert.equal(calls[0][calls[0].indexOf('--ttl') + 1], '30m');
+  assert.ok(calls[1].includes('revoke'));
+  assert.equal(parseArgs(['--update-providers']).updateProviders, true);
+});
+
 test('temporary authentication is least-scope and revoked after success and failure', async () => {
   for (const shouldFail of [false, true]) {
     const calls = [];
