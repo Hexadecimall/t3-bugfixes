@@ -145,6 +145,7 @@ function waitForMenu() {
     process.once('SIGINT', quit);
     process.once('SIGTERM', quit);
     input.resume();
+    output.write('Enter to return to the menu, or Q to quit. ');
   });
 }
 
@@ -191,7 +192,6 @@ async function main() {
     console.log(`\n${paint(code === 0 ? '1;92' : code === 130 ? '1;93' : '1;91', label)}  ·  ${action.title}`);
     last = `${action.title} — ${label}`;
     if (!plain) {
-      output.write('Enter to return to the menu, or Q to quit. ');
       const back = await waitForMenu();
       console.log();
       if (!back) break;
