@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const runFile = promisify(execFile);
 const REQUEST_TIMEOUT = 120_000;
-const HELP = `Usage: node models-fix.mjs [OPTIONS]
+const HELP = `Usage: node update-for-new-models.mjs [OPTIONS]
 
 Rediscover models through the running T3 Code server for every enabled,
 installed provider. Uses T3's own provider drivers; keeps model selections.

@@ -8,20 +8,22 @@ Unofficial community workarounds for T3 Code provider model discovery and Antigr
 
 Routine T3 health checks and the model manifest do not always rediscover the models available to an account. For example, Antigravity can keep an older list until a fresh session or an explicit model refresh.
 
-`models-fix.mjs` asks the running T3 server to invalidate its model caches and rediscover models through each enabled, installed provider's own driver. It handles each instance separately so a failed refresh does not block the rest. There is no fixed provider or model allowlist: Codex, Claude, Antigravity, other built-in drivers, and registry instances use the same T3 refresh operation.
+`update-for-new-models.mjs` asks the running T3 server to invalidate its model caches and rediscover models through each enabled, installed provider's own driver. It handles each instance separately so a failed refresh does not block the rest. There is no fixed provider or model allowlist: Codex, Claude, Antigravity, other built-in drivers, and registry instances use the same T3 refresh operation.
 
 Requires **Node.js 22+**, the **T3 CLI** (`t3`), and a running T3 server using orchestration protocol 2 with `server.refreshProviders` model refresh support. No additional npm packages are needed.
 
 ```bash
-curl -fsSL -o models-fix.mjs https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/models-fix.mjs
-node models-fix.mjs --check
-node models-fix.mjs
+curl -fsSL -o update-for-new-models.mjs https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/update-for-new-models.mjs
+node update-for-new-models.mjs --check
+node update-for-new-models.mjs
 ```
 
 To keep refreshing while the command is running:
 
 ```bash
-node models-fix.mjs --watch
+MJSM="$(mktemp -d)/update-for-new-models.mjs" &&
+curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/update-for-new-models.mjs -o "$MJSM" &&
+node "$MJSM" --watch
 ```
 
 Watch mode refreshes immediately and then every 30 minutes, without overlapping passes. Stop with Ctrl+C. It reconnects on each pass and retries on the next interval if T3 was stopped or a provider failed. It does not install a startup service; keep it running for periodic updates.

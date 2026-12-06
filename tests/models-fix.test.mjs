@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { connect, inspect, parseArgs, readRuntime, refreshProviders, withSession } from '../models-fix.mjs';
+import { connect, inspect, parseArgs, readRuntime, refreshProviders, withSession } from '../update-for-new-models.mjs';
 
 const provider = (instanceId, extra = {}) => ({
   instanceId, driver: instanceId, displayName: instanceId,
