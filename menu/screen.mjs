@@ -15,7 +15,7 @@ export function render({ width, height, selected, color, last }) {
     lines.push(style ? paint(style, clipped) : clipped);
     if (index !== undefined) hit.set(lines.length, { index, maxX: clipped.length });
   };
-  const title = '  T3 FIXES   /   CONTROL PANEL';
+  const title = '  T3-Bugfixes';
   const row = (action, index, description) => {
     const active = index === selected;
     const label = `  ${active ? '▸' : ' '} 0${index + 1}  ${action.title}`;
