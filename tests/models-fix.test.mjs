@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -10,6 +13,20 @@ const provider = (instanceId, extra = {}) => ({
   instanceId, driver: instanceId, displayName: instanceId,
   enabled: true, installed: true, status: 'ready', auth: { status: 'authenticated' },
   models: [{ slug: 'existing-model' }], ...extra,
+});
+
+test('downloaded scripts run when invoked through a symlinked temporary directory', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 't3-models-entry-'));
+  try {
+    const real = path.join(root, 'real');
+    const alias = path.join(root, 'alias');
+    await mkdir(real);
+    await symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const source = fileURLToPath(new URL('../update-for-new-models.mjs', import.meta.url));
+    await writeFile(path.join(real, 'updater.mjs'), await readFile(source));
+    const { stdout } = await promisify(execFile)(process.execPath, [path.join(alias, 'updater.mjs'), '--help']);
+    assert.match(stdout, /^Usage: node update-for-new-models\.mjs/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('arguments keep watch opt-in, accept custom homes, and reject unsafe intervals', () => {
