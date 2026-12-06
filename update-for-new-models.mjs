@@ -97,6 +97,7 @@ export async function withSession(options, action, { run = cli, warn = console.e
   try {
     const output = await run(options, ['auth', 'session', 'issue', ...authArgs(options),
       '--scope', 'orchestration:read', ...(options.updateProviders ? ['--scope', 'providers:manage'] : []),
+      ...(options.usageDiagnostics ? ['--scope', 'diagnostics:read'] : []),
       '--ttl', ttl, '--label', 't3-bugfixes model refresh', '--json']);
     try { session = JSON.parse(output); }
     catch { throw new Error('T3 returned an unsupported authentication response. Update the T3 CLI.'); }

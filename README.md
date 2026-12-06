@@ -6,7 +6,7 @@ A terminal control panel for provider models and Antigravity usage limits in T3 
 curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/fixes.sh | bash
 ```
 
-Requires Bash, curl, and Node.js 22 or newer. The menu opens in your current terminal. Use the arrow keys and Enter, or click a fix to run it. Output streams as the fix runs. Press Enter when it finishes to return to the menu, or Q to quit. A watch action keeps running until Ctrl+C.
+Requires Bash, curl, and Node.js 22 or newer. Click a fix or press Enter to open its dropdown, then select **Apply** or **Unapply**. Output streams inside the menu, and the main panel returns automatically when the fix exits. Press L to review the last run's output, or Q to quit. Ctrl+C stops a running fix, including a watch action.
 
 | Fix | What it does |
 | --- | --- |
@@ -14,11 +14,12 @@ Requires Bash, curl, and Node.js 22 or newer. The menu opens in your current ter
 | Update runtimes + refresh | Install available provider updates through T3, then refresh models |
 | Watch for new models | Refresh now and every 30 minutes |
 | Watch with runtime updates | Watch and install available runtime updates |
-| Check usage fix | Inspect Antigravity settings and sign-in status |
-| Fix missing usage limits | Back up settings and enable isolated token storage |
-| Undo usage fix | Back up settings and remove the storage override |
+| Check provider usage | Show the last provider-wide scan and check the Antigravity workaround |
+| Fix missing provider usage statistics | Refresh provider limits and rescan 30 days of usage history through T3 |
 
-The menu downloads the selected fix when needed. Opening it does not apply any changes. Model actions use a running T3 server and the `t3` CLI. Available models still depend on provider runtime and account access. The Antigravity fix may require a fresh Google sign-in.
+The menu downloads the selected fix when needed. Opening it does not apply changes. Model and usage refreshes use a running T3 server and the `t3` CLI. T3's existing usage permissions, provider runtime, and available account data still apply.
+
+The usage fix caches the status of every provider and history source T3 reports. On eligible Antigravity profiles it also enables isolated token storage, which may require a fresh Google sign-in. **Unapply** becomes available once the menu has saved results or set an override. It clears the menu’s scan results and removes only the overrides it added. T3 retains the original usage history. Model refreshes and runtime updates cannot be unapplied.
 
 Run `./fixes.sh` from a checkout, or use the launcher without an interactive terminal:
 

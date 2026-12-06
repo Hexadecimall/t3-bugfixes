@@ -21,7 +21,7 @@ if [ -z "$root" ] || [ ! -f "$root/menu/main.mjs" ]; then
   trap 'rm -r -- "$scratch"' EXIT
   root="$(cd -- "$scratch" && pwd -P)"
   mkdir -p "$root/menu"
-  for file in main.mjs actions.mjs screen.mjs; do
+  for file in main.mjs actions.mjs screen.mjs state.mjs usage.mjs; do
     curl -fsSL --connect-timeout 10 --max-time 45 "$base/menu/$file" -o "$root/menu/$file"
   done
 fi

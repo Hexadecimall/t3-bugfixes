@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process';
 import { existsSync, renameSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { fileURLToPath } from 'node:url';
-import { actions } from './actions.mjs';
-import { enterScreen, inputDecoder, leaveScreen, render } from './screen.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
+import { actions, commandActions } from './actions.mjs';
+import { usageState } from './state.mjs';
+import { refreshUsage } from './usage.mjs';
+import { enterScreen, inputDecoder, leaveScreen, render, renderRun } from './screen.mjs';
 
 const [base, mode, id, ...extra] = process.argv.slice(2);
 const input = process.stdin;
@@ -14,15 +17,49 @@ const list = () => {
   actions.forEach((action, index) => console.log(`  ${index + 1}. ${action.title}  [${action.id}]`));
 };
 
-function run(file, args, stdio = 'inherit') {
+function run(file, args, stdio = 'inherit', view) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio });
+    const group = !!view && process.platform !== 'win32';
+    const child = spawn(file, args, { stdio: view ? ['ignore', 'pipe', 'pipe'] : stdio, detached: group });
+    const stop = () => {
+      try {
+        if (group && child.pid) process.kill(-child.pid, 'SIGINT');
+        else child.kill('SIGINT');
+      } catch (error) {
+        if (error.code !== 'ESRCH') view.line(error.message, true);
+      }
+    };
+    if (view) {
+      for (const stream of ['stdout', 'stderr']) {
+        child[stream].setEncoding('utf8').on('data', (text) => view.chunk(stream, text));
+      }
+      view.signal.addEventListener('abort', stop, { once: true });
+      if (view.signal.aborted) stop();
+    }
     child.once('error', reject);
-    child.once('close', (code, signal) => resolve({ code, signal }));
+    child.once('close', (code, signal) => {
+      view?.signal.removeEventListener('abort', stop);
+      view?.flush();
+      resolve({ code, signal });
+    });
   });
 }
 
-async function runAction(action, args, { banner = false } = {}) {
+async function ensureScript(file, view) {
+  const script = fileURLToPath(new URL(`../${file}`, import.meta.url));
+  if (!existsSync(script)) {
+    view?.stage('Downloading fix');
+    const download = await run('curl', [
+      '-fsSL', '--connect-timeout', '10', '--max-time', '45', `${base}/${file}`, '-o', `${script}.download`,
+    ], ['ignore', 'inherit', 'inherit'], view);
+    if (download.signal === 'SIGINT' || view?.signal.aborted) throw new Error('Download stopped.');
+    if (download.code !== 0) throw new Error('Could not download the fix.');
+    renameSync(`${script}.download`, script);
+  }
+  return script;
+}
+
+async function runAction(action, args, { banner = false, view } = {}) {
   let interrupted = false;
   // The foreground terminal also delivers Ctrl+C to the child. Keep the menu alive and
   // wait for the fix to finish its cleanup before accepting another action.
@@ -34,118 +71,211 @@ async function runAction(action, args, { banner = false } = {}) {
       if (action.watch) console.log('Press Ctrl+C to stop watching and return to the menu.');
       console.log();
     }
-    const script = fileURLToPath(new URL(`../${action.file}`, import.meta.url));
-    if (!existsSync(script)) {
-      if (banner) console.log('Downloading fix…');
-      const download = await run('curl', [
-        '-fsSL', '--connect-timeout', '10', '--max-time', '45', `${base}/${action.file}`, '-o', `${script}.download`,
-      ], ['ignore', 'inherit', 'inherit']);
-      if (interrupted || download.signal === 'SIGINT') return { code: 130, label: 'Stopped' };
-      if (download.code !== 0) {
-        return { code: download.code ?? 1, label: 'Download failed' };
-      }
-      renameSync(`${script}.download`, script);
-    }
+    if (view?.signal.aborted) return { code: 130, label: 'Stopped' };
+    const script = await ensureScript(action.file, view);
+    view?.stage('Running');
     const interpreter = action.file.endsWith('.mjs') ? process.execPath : 'bash';
-    const result = await run(interpreter, [script, ...action.args, ...args]);
-    if (interrupted || result.signal === 'SIGINT' || result.code === 130) return { code: 130, label: 'Stopped' };
+    const result = await run(interpreter, [script, ...action.args, ...args], 'inherit', view);
+    if (interrupted || view?.signal.aborted || result.signal === 'SIGINT' || result.code === 130) return { code: 130, label: 'Stopped' };
     if (result.code !== 0) return { code: result.code ?? 1, label: `Failed (${result.code ?? result.signal})` };
     return { code: 0, label: 'Done' };
   } catch (error) {
-    console.error(`Could not start fix: ${error.message}`);
+    if (view?.signal.aborted || interrupted) return { code: 130, label: 'Stopped' };
+    if (view) view.line(error.message, true);
+    else console.error(`Could not start fix: ${error.message}`);
     return { code: 1, label: 'Launch failed' };
   } finally {
     if (banner) process.removeListener('SIGINT', markInterrupted);
   }
 }
 
-function choose(selected, last) {
-  return new Promise((resolve, reject) => {
-    const originalRaw = input.isRaw;
-    const decode = inputDecoder();
-    let hit;
-    let inScreen = false;
-    let done = false;
-    const finish = (choice, error) => {
-      if (done) return;
-      done = true;
-      output.off('resize', draw);
-      input.off('data', onData);
-      input.off('end', stop);
-      process.off('SIGINT', stop);
-      process.off('SIGTERM', terminate);
-      if (inScreen) output.write(leaveScreen);
-      if (input.isRaw !== originalRaw) input.setRawMode(originalRaw);
-      input.pause();
-      if (error) reject(error);
-      else resolve(choice);
-    };
-    const stop = () => finish(null);
-    const terminate = () => { process.exitCode = 143; stop(); };
-    const draw = () => {
-      const screen = render({
-        width: output.columns || 80, height: output.rows || 24, selected, last, color,
-      });
-      hit = screen.hit;
-      output.write(screen.frame);
-    };
-    const onData = (chunk) => {
-      for (const event of decode(chunk.toString())) {
-        if (event.type === 'quit') return stop();
-        if (event.type === 'run') return finish(selected);
-        if (event.type === 'move') selected = (selected + event.by + actions.length) % actions.length;
-        if (event.type === 'select') selected = event.index;
-        if (event.type === 'click') {
-          const target = hit.get(event.y);
-          if (target && event.x >= 1 && event.x <= target.maxX) return finish(target.index);
-        }
-      }
-      draw();
-    };
-    try {
-      input.setRawMode(true);
-      input.on('data', onData);
-      input.once('end', stop);
-      process.once('SIGINT', stop);
-      process.once('SIGTERM', terminate);
-      output.on('resize', draw);
-      output.write(enterScreen);
-      inScreen = true;
-      draw();
-      input.resume();
-    } catch (error) {
-      finish(null, error);
+async function perform(action, choice, state, view) {
+  if (choice === 'unapply') {
+    let result = { code: 0, label: 'Unapplied' };
+    for (const id of state.owned()) {
+      const undone = await runAction({ ...action, args: ['--undo'] }, ['--instance', id], { view });
+      if (undone.code) result = undone;
+      if (view.signal.aborted) break;
     }
-  });
+    state.afterUnapply(result.code === 0 && !view.signal.aborted);
+    if (result.code === 0 && !view.signal.aborted) {
+      view.line('Cleared the menu’s cached scan results. T3’s usage history was kept.');
+    }
+    return result;
+  }
+  if (action.id === 'check-usage') state.showScan(view.line);
+  if (!action.usage) return runAction(action, [], { view });
+  let partial = false;
+  for (const id of state.beforeApply().targets) {
+    const before = state.beforeApply();
+    if (!before.targets.includes(id)) continue;
+    view.line(`Applying the Antigravity sign-in workaround to ${id}.`);
+    const result = await runAction(action, ['--instance', id], { view });
+    state.afterApply(before, id);
+    if (view.signal.aborted) return { code: 130, label: 'Stopped' };
+    partial ||= result.code !== 0;
+  }
+  const updater = await ensureScript('update-for-new-models.mjs', view);
+  const api = await import(pathToFileURL(updater).href);
+  const scan = await refreshUsage(api, view.signal, view);
+  state.recordScan(scan);
+  partial ||= scan.sources.some(({ status }) => status === 'failed' || status === 'partial');
+  return partial ? { code: 1, label: 'Partially applied' } : { code: 0, label: 'Done' };
 }
 
-function waitForMenu() {
+function runMenu() {
+  const state = usageState();
+  const originalRaw = input.isRaw;
+  const decode = inputDecoder();
+  let selected = 0;
+  let dropdown, running, last, timer;
+  let scroll = 0;
+  let viewing = false;
+  let closing = false;
+  let hit = new Map();
+
   return new Promise((resolve) => {
-    const originalRaw = input.isRaw;
-    const decode = inputDecoder();
-    const finish = (back) => {
+    const draw = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      const size = { width: output.columns || 80, height: output.rows || 24, color };
+      if (running || viewing) {
+        output.write(renderRun({ ...size, job: running || last, viewing, scroll }));
+      } else {
+        const screen = render({
+          ...size, selected, dropdown, last: last && `${last.action.title} — ${last.label}`,
+        });
+        hit = screen.hit;
+        output.write(screen.frame);
+      }
+    };
+    const repaint = () => { timer ??= setTimeout(draw, 25); };
+    const clean = (text) => stripVTControlCharacters(text.replace(/\t/g, '    '))
+      .replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(-2048);
+    const finish = () => {
+      clearTimeout(timer);
       input.off('data', onData);
-      input.off('end', quit);
-      process.off('SIGINT', quit);
-      process.off('SIGTERM', quit);
+      input.off('end', close);
+      output.off('resize', draw);
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', terminate);
+      output.write(leaveScreen);
       input.setRawMode(originalRaw);
       input.pause();
-      resolve(back);
+      resolve();
     };
-    const quit = () => finish(false);
-    const onData = (chunk) => {
-      for (const event of decode(chunk.toString())) {
-        if (event.type === 'quit') return quit();
-        if (event.type === 'run') return finish(true);
+    const close = () => {
+      if (!running) return finish();
+      closing = true;
+      interrupt();
+    };
+    const terminate = () => { process.exitCode = 143; close(); };
+    const interrupt = () => {
+      if (!running) return finish();
+      running.label = 'Stopping';
+      running.controller.abort();
+      draw();
+    };
+    const open = (index) => {
+      selected = index;
+      let canUndo = false;
+      try { canUndo = Boolean(actions[index].reversible && state.canUnapply()); }
+      catch { /* Invalid cache cannot authorize an undo. */ }
+      dropdown = { choice: 'apply', canUndo };
+      draw();
+    };
+    const start = async (choice) => {
+      if (choice === 'unapply' && !dropdown.canUndo) return;
+      dropdown = undefined;
+      scroll = 0;
+      const job = {
+        action: actions[selected], label: 'Preparing', lines: [], partial: {}, controller: new AbortController(),
+      };
+      running = job;
+      const stage = (label) => { job.label = label; repaint(); };
+      const line = (text, error = false) => {
+        job.lines.push({ text: clean(String(text)), error });
+        if (job.lines.length > 300) job.lines.shift();
+        repaint();
+      };
+      const chunk = (stream, text) => {
+        const parts = ((job.partial[stream] || '') + text).split(/\r\n|[\r\n]/);
+        job.partial[stream] = clean(parts.pop());
+        for (const part of parts) line(part, stream === 'stderr');
+        repaint();
+      };
+      const flush = () => {
+        for (const [stream, text] of Object.entries(job.partial)) if (text) line(text, stream === 'stderr');
+        job.partial = {};
+      };
+      draw();
+      let result;
+      try {
+        result = await perform(job.action, choice, state, { stage, line, chunk, flush, signal: job.controller.signal });
+      } catch (error) {
+        line(error.message, true);
+        result = { code: 1, label: 'Failed' };
+      }
+      if (job.controller.signal.aborted) result = { code: 130, label: 'Stopped' };
+      Object.assign(job, result);
+      draw();
+      last = job;
+      running = undefined;
+      if (closing) finish();
+      else draw();
+    };
+    const onData = (bytes) => {
+      for (const event of decode(bytes.toString())) {
+        if (running || viewing) {
+          if (event.type === 'interrupt' && running) return interrupt();
+          if (event.type === 'move') {
+            scroll = Math.max(0, scroll + (event.by < 0 ? 1 : -1));
+            draw();
+          }
+          if (viewing && ['quit', 'interrupt', 'run', 'log'].includes(event.type)) {
+            viewing = false;
+            draw();
+          }
+          continue;
+        }
+        if (event.type === 'quit' || event.type === 'interrupt') {
+          if (!dropdown) return finish();
+          dropdown = undefined;
+          draw();
+        }
+        if (event.type === 'log' && last) {
+          viewing = true;
+          scroll = 0;
+          draw();
+        }
+        if (event.type === 'run') return dropdown ? void start(dropdown.choice) : open(selected);
+        if (event.type === 'move') {
+          if (dropdown) dropdown.choice = event.by > 0 && dropdown.canUndo ? 'unapply' : 'apply';
+          else selected = (selected + event.by + actions.length) % actions.length;
+          draw();
+        }
+        if (event.type === 'select') {
+          selected = event.index;
+          dropdown = undefined;
+          draw();
+        }
+        if (event.type === 'click') {
+          const target = hit.get(event.y);
+          if (!target || event.x < 1 || event.x > target.maxX) continue;
+          if (typeof target.index === 'number') open(target.index);
+          else if (dropdown) return void start(target.index);
+        }
       }
     };
     input.setRawMode(true);
     input.on('data', onData);
-    input.once('end', quit);
-    process.once('SIGINT', quit);
-    process.once('SIGTERM', quit);
+    input.once('end', close);
+    process.on('SIGINT', interrupt);
+    process.once('SIGTERM', terminate);
+    output.on('resize', draw);
+    output.write(enterScreen);
+    draw();
     input.resume();
-    output.write('Enter to return to the menu, or Q to quit. ');
   });
 }
 
@@ -171,8 +301,12 @@ async function main() {
   }
   if (mode === '--list') return list();
   if (mode === '--run') {
-    const action = actions.find((candidate) => candidate.id === id);
+    const action = commandActions.find((candidate) => candidate.id === id);
     if (!action) throw new Error('Unknown fix. Use --list to see available IDs.');
+    if (action.usage && !extra.length) {
+      process.exitCode = (await runUsageInConsole(action)).code;
+      return;
+    }
     const { code } = await runAction(action, extra);
     process.exitCode = code;
     return;
@@ -180,22 +314,31 @@ async function main() {
   if (mode) throw new Error('Unknown option. Use --help.');
   if (!input.isTTY || !output.isTTY) throw new Error('The menu needs an interactive terminal. Use --list or --run without one.');
 
-  const plain = !process.env.TERM || process.env.TERM === 'dumb';
-  let selected = 0;
-  let last;
+  if (process.env.TERM && process.env.TERM !== 'dumb') return runMenu();
   while (true) {
-    const next = await (plain ? plainChoice() : choose(selected, last));
+    const next = await plainChoice();
     if (next === null) break;
-    selected = next;
-    const action = actions[selected];
-    const { code, label } = await runAction(action, [], { banner: true });
+    const action = actions[next];
+    const { code, label } = action.usage ? await runUsageInConsole(action)
+      : await runAction(action, [], { banner: true });
     console.log(`\n${paint(code === 0 ? '1;92' : code === 130 ? '1;93' : '1;91', label)}  ·  ${action.title}`);
-    last = `${action.title} — ${label}`;
-    if (!plain) {
-      const back = await waitForMenu();
-      console.log();
-      if (!back) break;
-    }
+  }
+}
+
+async function runUsageInConsole(action) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.on('SIGINT', stop);
+  try {
+    return await perform(action, 'apply', usageState(), {
+      stage: console.log, line: (text, error) => (error ? console.error : console.log)(text),
+      chunk: (stream, text) => process[stream].write(text), flush() {}, signal: controller.signal,
+    });
+  } catch (error) {
+    if (controller.signal.aborted) return { code: 130, label: 'Stopped' };
+    throw error;
+  } finally {
+    process.off('SIGINT', stop);
   }
 }
 

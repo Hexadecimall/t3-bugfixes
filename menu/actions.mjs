@@ -25,25 +25,23 @@ export const groups = [
     ],
   },
   {
-    title: 'ANTIGRAVITY USAGE',
+    title: 'PROVIDER USAGE',
     actions: [
       {
-        id: 'check-usage', title: 'Check usage fix',
-        detail: 'Inspect settings and sign-in status without changing anything.',
+        id: 'check-usage', title: 'Check provider usage',
+        detail: 'Show the last scan and inspect the Antigravity workaround.',
         file: 'usage-fix.sh', args: ['--check'],
       },
       {
-        id: 'fix-usage', title: 'Fix missing usage limits',
-        detail: 'Back up settings and enable per-profile token storage.',
-        file: 'usage-fix.sh', args: [],
-      },
-      {
-        id: 'undo-usage', title: 'Undo usage fix',
-        detail: 'Back up settings and remove the token-storage override.',
-        file: 'usage-fix.sh', args: ['--undo'],
+        id: 'fix-usage', title: 'Fix missing provider usage statistics',
+        detail: 'Rescan usage history and refresh limits across providers.',
+        file: 'usage-fix.sh', args: [], reversible: true, usage: true,
       },
     ],
   },
 ];
 
 export const actions = groups.flatMap((group) => group.actions);
+export const commandActions = [...actions, {
+  id: 'undo-usage', title: 'Undo usage fix', file: 'usage-fix.sh', args: ['--undo'],
+}];
