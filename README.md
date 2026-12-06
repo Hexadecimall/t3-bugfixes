@@ -21,7 +21,7 @@ node update-for-new-models.mjs
 To keep refreshing while the command is running:
 
 ```bash
-MJSM="$(mktemp -d)/update-for-new-models.mjs" &&
+MJSM="$(cd "$(mktemp -d)" && pwd -P)/update-for-new-models.mjs" &&
 curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/update-for-new-models.mjs -o "$MJSM" &&
 node "$MJSM" --watch
 ```
