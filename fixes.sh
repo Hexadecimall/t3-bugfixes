@@ -8,11 +8,11 @@ if [ -f "${BASH_SOURCE[0]:-}" ]; then
 fi
 
 if ! command -v node >/dev/null 2>&1; then
-  echo 'T3 Fixes needs Node.js 22 or newer.' >&2
+  echo 'T3-Bugfixes needs Node.js 22 or newer.' >&2
   exit 1
 fi
 if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) < 22 ? 1 : 0)'; then
-  echo 'T3 Fixes needs Node.js 22 or newer.' >&2
+  echo 'T3-Bugfixes needs Node.js 22 or newer.' >&2
   exit 1
 fi
 

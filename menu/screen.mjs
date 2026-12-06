@@ -1,4 +1,4 @@
-import { actions, groups } from './actions.mjs';
+import { actions, fixNumber, groups, productName } from './actions.mjs';
 
 export const enterScreen = '\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h';
 export const leaveScreen = '\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l';
@@ -15,10 +15,10 @@ export function render({ width, height, selected, color, last, dropdown }) {
     lines.push(style ? paint(style, clipped) : clipped);
     if (index !== undefined) hit.set(lines.length, { index, maxX: clipped.length });
   };
-  const title = '  T3-Bugfixes';
+  const title = `  ${productName}`;
   const row = (action, index, description) => {
     const active = index === selected;
-    const label = `  ${active ? '▸' : ' '} 0${index + 1}  ${action.title}`;
+    const label = `  ${active ? '▸' : ' '} ${fixNumber(index)}  ${action.title}`;
     line(active && color ? label.padEnd(cols) : label, active ? '1;30;106' : '97', index);
     if (description) line(`        ${action.detail}`, active ? '96' : '90', index);
     if (active && dropdown) {
@@ -60,7 +60,7 @@ export function renderRun({ width, height, color, job, viewing, scroll }) {
   const cols = Math.max(1, width - 1);
   const paint = (style, s) => color ? `\x1b[${style}m${s}\x1b[0m` : s;
   const line = (s, style) => paint(style, s.length > cols ? s.slice(0, cols - 1) + '…' : s);
-  const title = line('  T3-Bugfixes', '1;96');
+  const title = line(`  ${productName}`, '1;96');
   if (height < 2) return '\x1b[H\x1b[2J' + title;
   const header = [
     title,

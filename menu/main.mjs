@@ -3,7 +3,7 @@ import { existsSync, renameSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
-import { actions, commandActions } from './actions.mjs';
+import { actions, commandActions, fixNumber, productName } from './actions.mjs';
 import { usageState } from './state.mjs';
 import { refreshUsage } from './usage.mjs';
 import { enterScreen, inputDecoder, leaveScreen, render, renderRun } from './screen.mjs';
@@ -14,7 +14,7 @@ const output = process.stdout;
 const color = output.isTTY && process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb';
 const paint = (style, s) => color ? `\x1b[${style}m${s}\x1b[0m` : s;
 const list = () => {
-  actions.forEach((action, index) => console.log(`  ${index + 1}. ${action.title}  [${action.id}]`));
+  actions.forEach((action, index) => console.log(`  ${fixNumber(index)}: ${action.title}  [${action.id}]`));
 };
 
 function run(file, args, stdio = 'inherit', view) {
@@ -67,7 +67,7 @@ async function runAction(action, args, { banner = false, view } = {}) {
   if (banner) process.on('SIGINT', markInterrupted);
   try {
     if (banner) {
-      console.log(`\n${paint('1;96', 'T3 FIXES')}  /  ${action.title}\n${action.detail}`);
+      console.log(`\n${paint('1;96', productName)}  /  ${action.title}\n${action.detail}`);
       if (action.watch) console.log('Press Ctrl+C to stop watching and return to the menu.');
       console.log();
     }
@@ -103,7 +103,7 @@ async function perform(action, choice, state, view) {
     }
     return result;
   }
-  if (action.id === 'check-usage') state.showScan(view.line);
+  if (action.usageCheck) state.showScan(view.line);
   if (!action.usage) return runAction(action, [], { view });
   let partial = false;
   for (const id of state.beforeApply().targets) {
@@ -280,14 +280,22 @@ function runMenu() {
 }
 
 async function plainChoice() {
-  console.log('\nT3 FIXES\n');
+  console.log(`\n${productName}\n`);
   list();
   const prompt = createInterface({ input, output });
   try {
     while (true) {
       const answer = (await prompt.question('Enter a fix number, or q to quit: ')).trim().toLowerCase();
       if (answer === 'q' || !answer) return null;
-      if (/^\d+$/.test(answer) && actions[Number(answer) - 1]) return Number(answer) - 1;
+      const action = /^\d+$/.test(answer) && actions[Number(answer) - 1];
+      if (!action) continue;
+      let canUndo = false;
+      try { canUndo = Boolean(action.reversible && usageState().canUnapply()); }
+      catch { /* Invalid cache cannot authorize an undo. */ }
+      console.log(`\n${action.title}\n  1. Apply\n  2. Unapply${canUndo ? '' : ' (unavailable)'}`);
+      const choice = (await prompt.question('Choose an action, or Enter to go back: ')).trim();
+      if (choice === '1' || (choice === '2' && canUndo)) return { action, choice: choice === '1' ? 'apply' : 'unapply' };
+      list();
     }
   } finally {
     prompt.close();
@@ -296,15 +304,16 @@ async function plainChoice() {
 
 async function main() {
   if (mode === '--help' || mode === '-h') {
-    console.log('T3 Fixes\n\nUsage: bash fixes.sh [--list | --run <fix-id> [fix-options]]');
+    console.log(`${productName}\n\nUsage: bash fixes.sh [--list | --run <fix-id> [fix-options]]`);
     return;
   }
   if (mode === '--list') return list();
   if (mode === '--run') {
     const action = commandActions.find((candidate) => candidate.id === id);
     if (!action) throw new Error('Unknown fix. Use --list to see available IDs.');
-    if (action.usage && !extra.length) {
-      process.exitCode = (await runUsageInConsole(action)).code;
+    if (action.usage || action.usageCheck) {
+      if (extra.length) throw new Error('Provider-wide usage actions take no options. Use usage-fix.sh for Antigravity-specific options.');
+      process.exitCode = (await runUsageInConsole(action, 'apply')).code;
       return;
     }
     const { code } = await runAction(action, extra);
@@ -318,19 +327,19 @@ async function main() {
   while (true) {
     const next = await plainChoice();
     if (next === null) break;
-    const action = actions[next];
-    const { code, label } = action.usage ? await runUsageInConsole(action)
+    const { action, choice } = next;
+    const { code, label } = action.usage || action.usageCheck ? await runUsageInConsole(action, choice)
       : await runAction(action, [], { banner: true });
     console.log(`\n${paint(code === 0 ? '1;92' : code === 130 ? '1;93' : '1;91', label)}  ·  ${action.title}`);
   }
 }
 
-async function runUsageInConsole(action) {
+async function runUsageInConsole(action, choice) {
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.on('SIGINT', stop);
   try {
-    return await perform(action, 'apply', usageState(), {
+    return await perform(action, choice, usageState(), {
       stage: console.log, line: (text, error) => (error ? console.error : console.log)(text),
       chunk: (stream, text) => process[stream].write(text), flush() {}, signal: controller.signal,
     });
@@ -343,6 +352,6 @@ async function runUsageInConsole(action) {
 }
 
 main().catch((error) => {
-  console.error(`T3 Fixes: ${error.message}`);
+  console.error(`${productName}: ${error.message}`);
   process.exitCode = 1;
 });

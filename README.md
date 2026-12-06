@@ -1,6 +1,6 @@
-# T3 Fixes
+# T3-Bugfixes
 
-A terminal control panel for provider models and Antigravity usage limits in T3 Code.
+A terminal menu for provider models, usage statistics, and limits in T3 Code.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Hexadecimall/t3-bugfixes/main/fixes.sh | bash
@@ -10,11 +10,11 @@ Requires Bash, curl, and Node.js 22 or newer. Click a fix or press Enter to open
 
 | Fix | What it does |
 | --- | --- |
-| Refresh model lists | Rediscover available models for all enabled providers |
-| Update runtimes + refresh | Install available provider updates through T3, then refresh models |
-| Watch for new models | Refresh now and every 30 minutes |
-| Watch with runtime updates | Watch and install available runtime updates |
-| Check provider usage | Show the last provider-wide scan and check the Antigravity workaround |
+| Refresh provider model lists | Rediscover available models for all enabled providers |
+| Update runtimes and refresh models | Install available provider updates through T3, then refresh models |
+| Watch provider model lists | Refresh now and every 30 minutes |
+| Watch models and update runtimes | Watch and install available runtime updates |
+| Check provider usage statistics | Show the last provider-wide scan and check the Antigravity workaround |
 | Fix missing provider usage statistics | Refresh provider limits and rescan 30 days of usage history through T3 |
 
 The menu downloads the selected fix when needed. Opening it does not apply changes. Model and usage refreshes use a running T3 server and the `t3` CLI. T3's existing usage permissions, provider runtime, and available account data still apply.
